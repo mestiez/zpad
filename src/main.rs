@@ -3,8 +3,13 @@ mod dda;
 
 use crate::chunk::Chunk;
 use crate::dda::DDA;
+use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use raylib::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::fmt::{Debug, Display};
+use std::fs;
+use std::io::{Error, ErrorKind, Read, Write};
+use std::path::Path;
 
 const MAIN_COLOR: u32 = 0x96_00_FF_FF;
 const CHUNK_RESOLUTION: usize = 128;
@@ -14,6 +19,8 @@ const BUFFER_SIZE: usize = COMPONENTS_PER_PIXEL * CHUNK_RESOLUTION * CHUNK_RESOL
 const SCALE: i32 = 4;
 const GRID_INTERVAL: i32 = 32;
 
+const MAGIC: &[u8] = &[8u8, 3u8, 9u8, 2u8];
+
 fn main() {
     let (mut rl, thread) = init()
         .size(1024, 1024)
@@ -22,10 +29,53 @@ fn main() {
         .resizable()
         .build();
 
+    let session_history_dir = {
+        // we try to find a directory that can store the session history
+        // TODO this is kind of fucked up and unreadable
+
+        if let Ok(folder) = std::env::var("ZPAD_HISTORY_DIR") {
+            folder
+        } else if let Ok(home) = std::env::var("HOME") {
+            let config = format!("{}/{}", home, ".config");
+            let dst = format!("{}/{}/zpad", home, ".config");
+            if let Ok(true) = fs::exists(config) {
+                dst
+            } else {
+                "./session_history".into()
+            }
+        } else {
+            "./session_history".into()
+        }
+    };
+    let enable_history = fs::exists(session_history_dir.clone()).is_ok()
+        || fs::create_dir_all(&session_history_dir).is_ok();
+    let history = if enable_history {
+        let mut h = Vec::new();
+        for entry in fs::read_dir(session_history_dir.clone())
+            .map(|f| f.collect())
+            .unwrap_or(Vec::new())
+        {
+            if let Ok(entry) = entry
+                && entry.path().ends_with(".pad")
+            {
+                h.push(entry.path());
+            }
+        }
+        h.sort();
+        h
+    } else {
+        Vec::new()
+    };
+
+    let mut history_index = Some(0usize);
+
+    let session_id = format!("{:x}", std::time::UNIX_EPOCH.elapsed().unwrap().as_millis());
+    let session_file = format!("{}/{}.pad", session_history_dir, session_id);
+
     let mut pan = Vector2::new(0.0, 0.0);
     let mut last_m_x: i32 = -1;
     let mut last_m_y: i32 = -1;
-    let mut has_last = false;
+    let mut has_last_pos = false;
 
     let mut grid_opacity = 0.0;
 
@@ -58,19 +108,38 @@ fn main() {
             }
         };
 
-        if rl.is_key_pressed(KeyboardKey::KEY_F){
+        if rl.is_key_pressed(KeyboardKey::KEY_F) {
             rl.toggle_fullscreen();
         }
 
+        if enable_history {
+            if rl.is_mouse_button_released(MouseButton::MOUSE_BUTTON_LEFT) {
+                save(chunks.values(), chunks.len() as u32, &session_file);
+            }
+            if history.len() > 0 {
+                if rl.is_key_pressed(KeyboardKey::KEY_LEFT) {
+                    save(chunks.values(), chunks.len() as u32, &session_file);
+                    let mut next_index = history_index.map(|f| f - 1).unwrap_or(0usize) as i32;
+                    if next_index < 0 {
+                        next_index = history.len() as i32 - 1;
+                    }
+
+                    if let Some(val) = history.get(next_index as usize) && let Some(str) = val.to_str() {
+                        load(&mut rl, &thread, &mut chunks, str).ok();
+                    }
+                }
+            }
+        }
+
         if rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_MIDDLE) {
-            if has_last {
+            if has_last_pos {
                 pan.x += (m_x - last_m_x) as f32;
                 pan.y += (m_y - last_m_y) as f32;
             }
 
             last_m_x = m_x;
             last_m_y = m_y;
-            has_last = true;
+            has_last_pos = true;
         } else if left || right {
             let value = if left { u8::MAX } else { 0 };
 
@@ -83,7 +152,7 @@ fn main() {
                 value,
             ));
 
-            if has_last {
+            if has_last_pos {
                 let dda = DDA::new(
                     c_snap(last_m_x - pan.x as i32),
                     c_snap(last_m_y - pan.y as i32),
@@ -104,7 +173,7 @@ fn main() {
 
             last_m_x = m_x;
             last_m_y = m_y;
-            has_last = true;
+            has_last_pos = true;
 
             for key in chunks_to_update.iter() {
                 if let Some(chunk) = chunks.get_mut(&key) {
@@ -113,7 +182,7 @@ fn main() {
             }
             chunks_to_update.clear();
         } else {
-            has_last = false;
+            has_last_pos = false;
         }
 
         let mut d = rl.begin_drawing(&thread);
@@ -122,13 +191,14 @@ fn main() {
         for chunk in chunks.values_mut() {
             let screen_pos = Vector2::new(pan.x + chunk.x() as f32, pan.y + chunk.y() as f32);
 
-            if screen_pos.x > -CHUNK_SIZE as f32
+            if let Some(texture) = &chunk.texture
+                && screen_pos.x > -CHUNK_SIZE as f32
                 && screen_pos.y > -CHUNK_SIZE as f32
                 && screen_pos.x < w as f32
                 && screen_pos.y < h as f32
             {
                 d.draw_texture_ex(
-                    &chunk.texture,
+                    texture,
                     screen_pos,
                     0.0,
                     SCALE as f32,
@@ -227,27 +297,101 @@ fn get_chunk_at<'a>(
 
     if chunks.contains_key(&p) {
         return chunks.get_mut(&p);
-    } else {
-        let mut i = Image::gen_image_color(
-            CHUNK_RESOLUTION as i32,
-            CHUNK_RESOLUTION as i32,
-            Color::BLACK,
-        );
-        i.set_format(PixelFormat::PIXELFORMAT_UNCOMPRESSED_GRAYSCALE);
-
-        if let Ok(texture) = rl.load_texture_from_image(thread, &i) {
-            let c = Chunk {
-                c_x: x,
-                c_y: y,
-                buffer: Box::new([0u8; BUFFER_SIZE]),
-                texture,
-            };
-
-            chunks.insert(p, c);
-        }
+    } else if let Some(created) = create_chunk(rl, thread, x, y) {
+        chunks.insert(p, created);
+        return get_chunk_at(rl, &thread, chunks, x, y);
     }
 
     None
+}
+
+fn create_chunk(rl: &mut RaylibHandle, thread: &RaylibThread, x: i32, y: i32) -> Option<Chunk> {
+    let mut i = Image::gen_image_color(
+        CHUNK_RESOLUTION as i32,
+        CHUNK_RESOLUTION as i32,
+        Color::BLACK,
+    );
+    i.set_format(PixelFormat::PIXELFORMAT_UNCOMPRESSED_GRAYSCALE);
+
+    if let Ok(texture) = rl.load_texture_from_image(thread, &i) {
+        return Some(Chunk {
+            c_x: x,
+            c_y: y,
+            buffer: Box::new([0u8; BUFFER_SIZE]),
+            texture: Some(texture),
+        });
+    }
+
+    None
+}
+
+fn save<'a>(
+    chunks: impl IntoIterator<Item = &'a Chunk>,
+    chunks_len: u32,
+    dst: impl AsRef<Path> + Display + Clone,
+) {
+    let buffer = Vec::new();
+    let mut cursor = std::io::Cursor::new(buffer);
+
+    if cursor.write(MAGIC).is_ok() && cursor.write_u32::<LittleEndian>(chunks_len).is_ok() {
+        for chunk in chunks {
+            if cursor.write_i32::<LittleEndian>(chunk.c_x).is_err()
+                || cursor.write_i32::<LittleEndian>(chunk.c_y).is_err()
+                || cursor.write(chunk.get_buffer()).is_err()
+            {
+                eprintln!("failed to save chunk");
+                return;
+            }
+        }
+    }
+
+    if fs::write(dst.clone(), cursor.into_inner()).is_ok() {
+        println!("saved to {}", dst.clone());
+    }
+}
+
+fn load<'a>(
+    rl: &mut RaylibHandle,
+    thread: &RaylibThread,
+    chunks: &'a mut HashMap<(i32, i32), Chunk>,
+    src: impl AsRef<Path> + Display + Clone,
+) -> Result<(), Error> {
+    let mut output = Vec::new();
+    if let Ok(file) = fs::read(src.clone()) {
+        let mut cursor = std::io::Cursor::new(file);
+        let mut magic_c = [0u8; MAGIC.len()];
+        if cursor.read_exact(&mut magic_c).is_ok() && magic_c.iter().eq(MAGIC.iter()) {
+            let len = cursor.read_u32::<LittleEndian>().unwrap_or(0);
+            for _ in 0..len {
+                let x = cursor.read_i32::<LittleEndian>().unwrap_or(0);
+                let y = cursor.read_i32::<LittleEndian>().unwrap_or(0);
+                let mut data = [0; BUFFER_SIZE];
+                if let Ok(_) = cursor.read_exact(&mut data) {
+                    output.push(Chunk {
+                        buffer: data.into(),
+                        c_y: y,
+                        c_x: x,
+                        texture: None,
+                    });
+                }
+            }
+        }
+    }
+
+    if !output.is_empty() {
+        chunks.clear();
+        for src in output {
+            if let Some(mut target) = create_chunk(rl, thread, src.c_x, src.c_y) {
+                target.get_buffer_mut().copy_from_slice(src.get_buffer());
+                target.update_texture();
+                chunks.insert((target.c_x, target.c_y), target);
+            }
+        }
+
+        return Ok(());
+    }
+
+    Err(Error::new(ErrorKind::Other, "failed to load file"))
 }
 
 fn snap_round(value: i32, interval: i32) -> i32 {

@@ -7,7 +7,7 @@ pub struct Chunk {
     pub c_x: i32,
     pub c_y: i32,
     pub buffer: Box<[u8; BUFFER_SIZE]>,
-    pub texture: Texture2D,
+    pub texture: Option<Texture2D>,
 }
 
 impl Chunk {
@@ -20,7 +20,9 @@ impl Chunk {
     }
 
     pub fn update_texture(&mut self) {
-        self.texture.update_texture(self.buffer.deref()).ok();
+        if let Some(texture) = &mut self.texture {
+            texture.update_texture(self.buffer.deref()).ok();
+        }
     }
 
     pub fn get_buffer(&self) -> &[u8; BUFFER_SIZE] {

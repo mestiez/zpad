@@ -5,3 +5,5 @@ edition = "2024"
 
 [dependencies]
 raylib = { version = "6.0.0", features = ["SUPPORT_IMAGE_GENERATION"] }
+byteorder = "1.5.0"
+rand = "0.10.3"
