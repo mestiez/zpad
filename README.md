@@ -50,7 +50,6 @@ Most of these stem from the fact that this program was made entirely for my pers
 These are things I would like to implement but probably won't, unless I discover that I really REALLY need them at some
 point.
 
-- Brush size
 - Colours / dithered shading
 - Zoom
 - Save/load
