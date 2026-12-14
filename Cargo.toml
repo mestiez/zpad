@@ -1,9 +1,8 @@
 [package]
 name = "zpad"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
 raylib = { version = "6.0.0", features = ["SUPPORT_IMAGE_GENERATION"] }
-dirs = "6.0.0"
 binary_rw = "4.1.0"
