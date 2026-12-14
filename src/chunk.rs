@@ -23,10 +23,6 @@ impl Chunk {
         self.texture.update_texture(self.buffer.deref()).ok();
     }
 
-    pub fn get_buffer(&self) -> &[u8; BUFFER_SIZE] {
-        self.buffer.deref()
-    }
-
     pub fn get_buffer_mut(&mut self) -> &mut [u8; BUFFER_SIZE] {
         self.buffer.deref_mut()
     }

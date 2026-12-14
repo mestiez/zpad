@@ -3,13 +3,8 @@ mod dda;
 
 use crate::chunk::Chunk;
 use crate::dda::DDA;
-use binary_rw::{BinaryReader, Endian, FileStream, MemoryStream};
 use raylib::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::{BufReader, BufWriter, Cursor, Error, ErrorKind, Write};
-use std::ops::Deref;
-use std::path::Path;
 
 const MAIN_COLOR: u32 = 0x96_00_FF_FF;
 const CHUNK_RESOLUTION: usize = 128;
@@ -218,7 +213,7 @@ fn brush_global(
         for i_y in -b_c..b_c {
             let p = Vector2::new((x + i_x) as f32, (y + i_y) as f32);
 
-            if (p.distance_sqr(center) < brush_size_sqrd) {
+            if p.distance_sqr(center) < brush_size_sqrd {
                 update_queue.insert(put_pixel_global(
                     rl,
                     thread,
